@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { format, toDate, sub, isAfter } from 'date-fns'
 import { getExamsHistory, saveExamHistory, getLaboratoryExamsHistory, getPatientsHistory, getLaboratoryPatientsHistory, savePatientHistory, closeExamHistory, getLaboratorySummary } from '../services/productivity'
 import { Table, Button, Input, Segment, Dimmer, Loader, Select, InputOnChangeData, Message, Icon, SemanticICONS, Popup, DropdownProps, Confirm } from 'semantic-ui-react'
@@ -127,21 +127,35 @@ const ProductivityPage = () => {
     const [readOnly, setReadOnly] = useState(currentUser?.userProfile !== UserProfile.MANAGER)
     const [laboratorySummary, setLaboratorySummary] = useState<LaboratorySummary[] | undefined>()
 
+    const patientSaveTimer = useRef<ReturnType<typeof setTimeout>>()
+    const pendingPatientSave = useRef<(() => Promise<void>) | null>(null)
+    useEffect(() => () => clearTimeout(patientSaveTimer.current), [])
+    const flushPatientSave = () => {
+        clearTimeout(patientSaveTimer.current)
+        const save = pendingPatientSave.current
+        pendingPatientSave.current = null
+        return save ? save() : Promise.resolve()
+    }
     const handleChangePatient = (event: React.ChangeEvent<HTMLInputElement>, data: InputOnChangeData) => {
         setIconStatus({ icon: 'wait', text: 'Salvando dados...' })
 
         const value = data.value.replace(/[^0-9]+/g, "")
-        setPatientsValue(parseInt(value ? value : "0"))
-        savePatientHistory({
+        const patients = parseInt(value ? value : "0")
+        setPatientsValue(patients)
+        // Save once the user stops typing, so out-of-order requests can't overwrite the final value
+        pendingPatientSave.current = () => savePatientHistory({
             ...patientsHistory,
             laboratory: laboratory as Laboratory,
             period,
-            patientsValue: parseInt(value ? value : "0")
+            patientsValue: patients
         } as PatientsHistory).then(() => {
             setIconStatus({ icon: 'check circle', text: 'Dados salvados com sucesso!' })
         }).catch(e => {
             setIconStatus({ icon: 'remove circle', text: 'Erro ao salvar. Tente novamente!' })
+            throw e
         })
+        clearTimeout(patientSaveTimer.current)
+        patientSaveTimer.current = setTimeout(() => { flushPatientSave().catch(() => {}) }, 600)
     }
     useEffect(() => {
         if (!isAdmin && currentUser) setLaboratory(current => currentUser.userLaboratories.find(l => l.id === current?.id) ?? currentUser.userLaboratories[0])
@@ -197,7 +211,8 @@ const ProductivityPage = () => {
     const handleSend = () => {
         if (laboratory) {
             setLoading(true)
-            closeExamHistory(laboratory.id, period)
+            flushPatientSave()
+                .then(() => closeExamHistory(laboratory.id, period))
                 .then(r => {
                     setReadOnly(true)
                 })
